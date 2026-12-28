@@ -1,0 +1,14 @@
+// Imita window.claude com banco em memória (persistido em sessionStorage p/ testar recarga).
+(()=>{const K='mockdb';let M=JSON.parse(sessionStorage.getItem(K)||'null')||window.__SEED||{};const O={};const save=()=>sessionStorage.setItem(K,JSON.stringify(M));
+const snap=(id,d)=>({id,exists:d!==undefined,data:()=>d===undefined?undefined:Object.freeze(JSON.parse(JSON.stringify(d))),metadata:{fromCache:false,hasPendingWrites:false}});
+const q=c=>{const docs=Object.entries(M[c]||{}).map(([i,d])=>snap(i,d));return{docs,size:docs.length,empty:!docs.length,docChanges:()=>[],metadata:{fromCache:false}}};
+const em=c=>setTimeout(()=>(O[c]||[]).forEach(f=>f(q(c))),5);const seg=(p,par)=>{const s=p.split('/');if(s.length%2!==par||s.some(x=>!/^[\w\-.~:@+]+$/.test(x)))throw new TypeError('caminho invalido '+p);return s};
+const merge=(a,b)=>{for(const k in b)a[k]=b[k]&&typeof b[k]==='object'&&!Array.isArray(b[k])&&a[k]&&typeof a[k]==='object'&&!Array.isArray(a[k])?merge({...a[k]},b[k]):b[k];return a};
+const chk=d=>{const j=JSON.stringify(d);if(j.length>262144)throw{code:'invalid_argument',message:'grande'};return JSON.parse(j)};
+const doc=p=>{const s=seg(p,0),id=s.pop(),c=s.join('/');return{id,path:p,get:async()=>snap(id,M[c]?.[id]),set:async d=>{if(window.__FALHA)throw{code:'unavailable'};(M[c]??={})[id]=chk(d);save();em(c)},update:async d=>{if(!M[c]?.[id])throw{code:'invalid_argument'};M[c][id]=merge({...M[c][id]},chk(d));save();em(c)},delete:async()=>{if(window.__FALHA)throw{code:'unavailable'};if(M[c])delete M[c][id];save();em(c)}}};
+const col=c=>{seg(c,1);const o={path:c,doc:i=>doc(c+'/'+(i||Math.random().toString(36).slice(2))),add:async d=>{const r=o.doc();await r.set(d);return r},get:async()=>q(c),where:()=>o,orderBy:()=>o,limit:()=>o,onSnapshot:f=>{(O[c]??=[]).push(f);em(c);return()=>{}}};return o};
+const db={doc,collection:col};window.__baixados=[];window.__M=()=>M;
+const sample=Object.assign(async(i,o)=>{const t=window.__IA?await window.__IA(i,o):'Resposta de teste.';o?.onText?.({text:String(t),delta:String(t)});return{text:String(t),truncated:false}},{json:async(i,o)=>window.__IAJSON?await window.__IAJSON(i,o):{},limits:async()=>({maxPromptBytes:262144,images:{maxCount:5,maxInputBytes:2e7,mediaTypes:['image/jpeg','image/png']},tools:{maxCount:10}})});
+const A={};const assets={upload:async b=>{const id='a'+Math.random().toString(36).slice(2,9);A[id]=b;return{id,url:URL.createObjectURL(b),sizeBytes:b.size,contentType:b.type}},list:async()=>({assets:Object.keys(A).map(id=>({id})),usage:{}}),delete:async id=>{delete A[id]}};
+const caps={db,sample,assets,downloads:{save:async f=>{window.__baixados.push({filename:f.filename,texto:f.data.text?await f.data.text():f.data,size:f.data.size})}},dictation:null,user:null};
+window.claude={use:async n=>caps[n]??null}})();
