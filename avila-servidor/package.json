@@ -1,0 +1,13 @@
+{
+  "name": "grupo-avila-rural",
+  "version": "4.0.0",
+  "description": "Gestão rural do Grupo Avila: financeiro, lavoura, pecuária, máquinas, estoque e relatórios",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node servidor/iniciar.mjs",
+    "teste": "python3 testes/servidor.py ."
+  }
+}

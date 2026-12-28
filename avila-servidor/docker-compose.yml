@@ -1,0 +1,26 @@
+# Publicação com HTTPS automático. Defina DOMINIO no .env (ex.: DOMINIO=fazenda.seudominio.com.br).
+services:
+  site:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      HOST: 0.0.0.0
+      PORTA: "3000"
+      ATRAS_DE_PROXY: "sim"
+      URL_DO_SITE: https://${DOMINIO:?defina DOMINIO no .env}
+    volumes: [dados:/app/dados]
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+  porta:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMINIO: ${DOMINIO}
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "caddy:/data"]
+    depends_on: [site]
+volumes:
+  dados:
+  caddy:

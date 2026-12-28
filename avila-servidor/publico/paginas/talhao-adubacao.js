@@ -1,0 +1,17 @@
+// Aba Adubação do talhão: histórico, total por produto na safra e uso do estoque ligado.
+Tal.aba({id:'adubacao',n:'Adubação',ordem:40,render(box,{f,s,sn}){
+ const P=Pag.m.operacoes,todas=Tal.ops(f.id,s).filter(o=>o.tipo==='adubacao'),l=todas.filter(o=>o.situacao!=='planejada').sort((a,b)=>b.data.localeCompare(a.data)),plan=todas.length-l.length,area=f.area>0?f.area:0;
+ const un=it=>DB.pega('inventory_items',it)?.un||'';
+ // Totais por produto e unidade: unidades diferentes não se somam
+ const m=new Map;let semQtd=0;for(const o of l)for(const p of o.produtos?.length?o.produtos:[{}]){if(!(p.qtd>0)){semQtd++;continue}const k=(p.item||slugId(P.nomeProd(p)))+'|'+(p.un||''),x=m.get(k)||{nome:P.nomeProd(p),un:p.un||'',qtd:0};x.qtd+=p.qtd;m.set(k,x)}
+ // Saídas de fertilizante anotadas direto no estoque para este talhão, sem operação
+ const soltas=DB.lista('inventory_movements').filter(x=>x.tipo==='saida'&&!x.op&&x.talhao===f.id&&x.safra===s&&/fertiliz|adub/.test(DB.pega('inventory_items',x.item)?.cat||''));
+ const estoque=o=>{const ms=P.movs(o.id);return[...ms.map(x=>`<a href="#estoque-${esc(x.item)}">${esc(N(x.qtd,4)+' '+un(x.item))} de ${esc(Cad.nome('inventory_items',x.item)||'item removido')}</a>`),P.faltaBaixar(o).length?`<button data-bx="${esc(o.id)}">Dar baixa</button>`:'',!ms.length&&!P.faltaBaixar(o).length?'Sem ligação':''].filter(Boolean).join('<br>')};
+ box.innerHTML=(f.arquivado?'':`<div class="ac"><button class="go" data-novo>${ico('add')}Registrar adubação</button></div>`)
+ +(m.size?`<section><h2>Total na safra</h2>${UI.tabela([{t:'Produto',p:1,c:x=>esc(x.nome)},{t:'Total',n:1,c:x=>esc(N(x.qtd,4)+' '+x.un)},...(area?[{t:'Por hectare',n:1,c:x=>esc(N(x.qtd/area,4)+' '+x.un+' por ha')}]:[])],[...m.values()],{id:'adtot'})}<p class="mut">${area?`Por hectare: total dividido pela área do talhão (${N(area)} ha).`:'Para ver por hectare, informe a área do talhão. <button class="lk" data-area>Informar área</button>'}</p></section>`:'')
+ +(semQtd&&l.length?`<p class="mut">${semQtd===1?'1 produto sem quantidade total ficou':semQtd+' produtos sem quantidade total ficaram'} fora da soma.</p>`:'')
+ +(l.length?`<section><h2>Histórico</h2>${UI.tabela([{t:'Produto',p:1,c:o=>`${esc((o.produtos||[]).map(P.nomeProd).join(', ')||'Produto não informado')}<small>${esc([o.formulacao,o.metodo,o.etapa,o.obs].filter(Boolean).join(', '))}</small>`},{t:'Data',c:o=>D(o.data)},{t:'Dose',c:o=>(o.produtos||[]).map(p=>esc(P.doseTxt(p))).filter(Boolean).join('<br>')},{t:'Total',n:1,c:o=>(o.produtos||[]).filter(p=>p.qtd).map(p=>esc(N(p.qtd,4)+' '+(p.un||''))).join('<br>')},{t:'Área',n:1,c:o=>o.area?N(o.area)+' ha':''},{t:'Estoque',c:estoque}],l,{id:'adub',ir:o=>'operacoes-'+o.id})}</section>`
+  :UI.vazio('Nenhuma adubação feita neste talhão na safra '+esc(sn)+'.'))
+ +(soltas.length?`<section><h2>Saídas do estoque sem adubação anotada</h2>${soltas.map(x=>`<div class="ln"><a href="#estoque-${esc(x.item)}">${esc(Cad.nome('inventory_items',x.item))}<small>${D(x.data)}</small></a><span>${esc(N(x.qtd,4)+' '+un(x.item))}</span></div>`).join('')}<p class="mut">Não entram no total acima.</p></section>`:'')
+ +(plan?`<p class="mut">${plan===1?'Há 1 adubação planejada':'Há '+plan+' adubações planejadas'}. <a href="#talhoes-${esc(f.id)}-operacoes">Ver em Operações</a></p>`:'');
+ const on=(q,fn)=>$$(q,box).forEach(b=>b.onclick=()=>fn(b));on('[data-novo]',()=>P.form({tipo:'adubacao',talhao:f.id,safra:s}));on('[data-bx]',b=>P.baixa(b.dataset.bx));on('[data-area]',()=>Tal.formTalhao(Cad.talhao(f.id)))}});

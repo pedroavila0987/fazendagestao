@@ -1,0 +1,150 @@
+// FORMULÁRIO COMPLETO de lançamento: Lanc.form(prefill,{aoSalvar}), Lanc.editar(id), Lanc.duplicar(id), Lanc.pagar(txId,parcelaId).
+{
+const TIPOS=[['despesa','Gasto'],['receita','Venda ou outra receita'],['saida','Dinheiro que saiu, mas não é gasto'],['entrada','Dinheiro que entrou, mas não é venda'],['transferencia','Transferência entre as minhas contas']];
+const DICA={saida:'Ex.: parcela de financiamento, aplicação. Não conta como gasto.',entrada:'Ex.: empréstimo recebido, resgate. Não conta como receita.',transferencia:'Só muda de conta. Não conta como gasto nem receita.'};
+const FORMAS=['Pix','Dinheiro','Boleto','Transferência','Cartão de crédito','Cartão de débito','Débito automático','Cheque','Troca'];
+const TRANSF='banco-transferencia-entre-contas',VINC=['safra','talhao','maquina','lote','propriedade','cultura'];
+// Só ajudam a preencher (vêm da leitura da frase ou de atalhos); não são gravados.
+const ATALHOS=['acao','outras','como','dataDita','safraSugerida','safraDita','talhaoTxt','maqTxt','chave','texto','faltam','pago','vencimento','nParcelas','conta','fit'];
+const cent=s=>Math.round(nume(s)*100),din=c=>(c/100).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2});
+const lista=(l,v)=>(v&&!l.includes(v)?[...l,v]:l).map(x=>[x,x]),copia=o=>JSON.parse(JSON.stringify(o)),dataOk=s=>/^20\d\d-\d\d-\d\d$/.test(s||'');
+const entra=t=>t==='receita'||t==='entrada',tipoCat=t=>t==='despesa'||t==='receita'?t:'neutro',doBanco=g=>!!(g?.fit||g?.conciliado);
+const custoUn=(v,q)=>Math.round(v/q*1e4)/1e4;
+// Reparte um total inteiro conforme os pesos, sem perder nem criar centavo.
+const reparte=(total,pesos)=>{const s=soma(pesos);let ac=0,ant=0;return pesos.map(p=>{ac+=p;const c=s?Math.round(total*ac/s):0,v=c-ant;ant=c;return v})};
+// Leva as parcelas a um novo total sem tocar no que já foi pago: só a parte em aberto muda.
+const ajusta=(ps,novo,venc)=>{const pg=ps.map(p=>Fin.pagoP(p)),resto=novo-soma(pg);if(resto<0)return copia(ps);const ab=ps.map((p,i)=>Math.max(0,p.valor-pg[i]));
+ if(!soma(ab))return resto?[...copia(ps),{id:novoId(),venc,valor:resto,pags:[]}]:copia(ps);const q=reparte(resto,ab);return copia(ps).map((p,i)=>({...p,valor:pg[i]+q[i]})).filter(p=>p.valor>0)};
+const opsCat=(v,tipo)=>{let h=UI.opsCat(v,tipoCat(tipo),'Classificar depois');const c=v&&Cad.cat(v);if(v&&!h.includes(`value="${esc(v)}"`)&&(!c.tipo||c.tipo===tipoCat(tipo)))h+=UI.ops([[v,c.nome]],v);return h};
+
+// Já existe algo parecido? -> 'sim' (gravar mesmo assim), 'abrir', 'pagar' ou '' (voltar)
+const perguntaRepetido=x=>new Promise(ok=>{const d=$('#dlg2'),t=x.tx,o=entra(t.tipo)?'recebimento':'pagamento';let r='';
+ d.innerHTML=`<h2>Será que é repetido?</h2><p>${esc(x.motivo)}</p><p><b>${esc(t.desc)}</b>, ${R(t.valor)}, ${D(t.data)}</p><div class="ac fim"><button data-r="">Voltar</button><button data-r="${x.aberto?'pagar':'abrir'}">${x.aberto?'É essa conta: registrar '+o:'É o mesmo: abrir'}</button><button class="go" data-r="sim">É outro: gravar</button></div>`;
+ $$('[data-r]',d).forEach(b=>b.onclick=()=>{r=b.dataset.r;d.close()});d.onclose=()=>ok(r);d.showModal()});
+const achaRepetido=t=>{const x=t.tipo==='transferencia'?null:Fin.parecidos(t)[0];if(x)return x;const i=Fin.todos().find(o=>o.id!==t.id&&o.tipo===t.tipo&&o.valor===t.valor&&Math.abs(diasEntre(o.data,t.data))<=5);return i&&{tx:i,motivo:'Já existe um lançamento de '+R(t.valor)+' com data de '+D(i.data)+'.'}};
+
+const abre=(pre,{aoSalvar}={},orig=null)=>{
+ const ini={tipo:'despesa',data:hoje(),...copia(pre)},base0=copia(ini);for(const k of ATALHOS)delete base0[k];if(ini.texto&&!base0.textoOriginal)base0.textoOriginal=ini.texto;
+ const pags=(ini.parcelas||[]).flatMap(p=>p.pags||[]),p0=ini.parcelas?.[0],g0=pags[0];
+ // livre: nenhum pagamento ainda. simples: uma parcela quitada com um pagamento. multi: há pagamentos que precisam ficar como estão.
+ const modo=!pags.length?'livre':ini.parcelas.length===1&&pags.length===1&&g0.valor===ini.valor?'simples':'multi',travado=modo==='simples'&&doBanco(g0),pagoJa=soma(pags,g=>g.valor);
+ const prazo=modo==='livre'&&(!!ini.parcelas?.length||ini.pago===false||!!ini.vencimento||ini.nParcelas>1);
+ const contas=DB.lista('accounts').filter(a=>!a.arquivado),venc0=p0?.venc||ini.vencimento||maisMeses(ini.data,1);
+ let parc=copia(ini.parcelas||[]),base=copia(parc),regular=!parc.length,div=copia(ini.rateio||[]),emPct=false,safraMexida=!!orig||('safra'in ini&&!ini.safraSugerida),sugerida=!!ini.safraSugerida&&!!ini.safra,pagMexida=!!g0&&g0.data!==ini.data,escolha='',vResto=maisMeses(hoje(),1),itemNovo=null;
+ const tem=(col,v)=>DB.lista(col).length||v;
+ const C1=[{id:'tipo',rot:'O que aconteceu',tipo:'select',ops:TIPOS,val:ini.tipo,largo:1,dica:'<span data-dica></span>'},{id:'valor',rot:'Valor (R$)',tipo:'dinheiro',val:ini.valor},{id:'data',rot:'Data',tipo:'data',val:ini.data},
+  {id:'desc',rot:'Descrição',val:ini.desc,largo:1,ph:'Ex.: filtro do trator'},{id:'cat',rot:'Categoria',tipo:'select',ops:[],val:''},{id:'pessoa',rot:'<span data-pes></span>',val:ini.pessoa,ph:'Opcional'},{id:'contaDest',rot:'Entrou na conta',tipo:'conta',val:ini.contaDest,vazio:'Escolha a conta'}];
+ const C2=[{id:'conta',rot:'<span data-cta></span>',tipo:'conta',val:g0?.conta??ini.conta??(!orig&&contas.length===1?contas[0].id:'')},{id:'pagData',rot:'<span data-pdt></span>',tipo:'data',val:g0?.data||ini.data},{id:'forma',rot:'Forma',tipo:'select',ops:lista(FORMAS,g0?.forma||ini.forma),val:g0?.forma||ini.forma,vazio:'Não informada'}];
+ const C3=[{id:'vencimento',rot:'Primeiro vencimento',tipo:'data',val:venc0},{id:'nParcelas',rot:'Número de parcelas',tipo:'numero',val:parc.length||ini.nParcelas||1},{id:'passo',rot:'Repete',tipo:'select',ops:[[1,'Todo mês'],[2,'A cada 2 meses'],[3,'A cada 3 meses'],[6,'A cada 6 meses'],[12,'Todo ano']],val:1}];
+ const culturas=[...new Set(['Soja',...DB.lista('crops').map(c=>c.nome)])];
+ const C4=[{id:'safra',rot:'Safra',tipo:'safra',val:ini.safra,dica:'<span data-sug></span>'},tem('fields',ini.talhao)&&{id:'talhao',rot:'Talhão',tipo:'talhao',val:ini.talhao},tem('machines',ini.maquina)&&{id:'maquina',rot:'Máquina',tipo:'maquina',val:ini.maquina},tem('livestock_lots',ini.lote)&&{id:'lote',rot:'Lote de gado',tipo:'lote',val:ini.lote},tem('properties',ini.propriedade)&&{id:'propriedade',rot:'Propriedade',tipo:'propriedade',val:ini.propriedade},
+  {id:'cultura',rot:'Cultura',tipo:'select',ops:lista(culturas,ini.cultura),val:ini.cultura,vazio:'Não informada'},{id:'dep',rot:'Departamento',tipo:'dep',val:ini.dep&&ini.dep!==Cad.cat(ini.cat).dep?ini.dep:''},{id:'qtd',rot:'Quantidade',tipo:'numero',val:ini.qtd||''},{id:'un',rot:'Unidade',tipo:'select',ops:lista([...new Set(Object.values(UNS))],ini.un),val:ini.un,vazio:'Não informada'},
+  !orig&&{id:'item',rot:'Dar entrada no estoque',tipo:'select',largo:1,ops:[...DB.lista('inventory_items').filter(i=>!i.arquivado).map(i=>[i.id,i.nome+(i.un?' ('+i.un+')':'')]).sort((a,b)=>a[1].localeCompare(b[1],'pt-BR')),['+','Cadastrar um item novo']],val:ini.item,vazio:'Não dar entrada',dica:'<span data-est></span>'},!orig&&{id:'itemNome',rot:'Nome do item novo',largo:1},
+  {id:'obs',rot:'Observação',tipo:'area',val:ini.obs,largo:1}].filter(Boolean);
+ const grade=l=>`<div class="f">${l.map(c=>UI.campo(c)).join('')}</div>`;
+ UI.dialogo(`<form novalidate class="lf"><h2>${orig?'Editar lançamento':'Novo lançamento'}</h2>${grade(C1)}
+ <fieldset data-sit><legend>Situação</legend><div class="esc" data-esc><label><input type="radio" name="sit" value="pago" ${prazo?'':'checked'}><span></span></label><label><input type="radio" name="sit" value="prazo" ${prazo?'checked':''}><span></span></label></div>
+  <div data-pago>${grade(C2)}<p class="mut" data-obsp></p></div><div data-prazo><div data-ger>${grade(C3)}</div><p class="mut" data-multi hidden></p><div class="prs"></div><p class="conta" data-spar aria-live="polite"></p><div class="ac"><button type="button" class="lk" data-mpar>Mais uma parcela</button><button type="button" class="lk" data-apar>Acertar a diferença</button></div></div></fieldset>
+ <div data-conf></div>
+ <details data-mais><summary>Mais detalhes <small data-res></small></summary>${grade(C4)}</details>
+ <details data-div ${div.length?'open':''}><summary>Dividir este valor <small data-rdiv></small></summary><div data-divc></div></details>
+ <p class="erro" role="alert" hidden></p><div class="ac fim"><button type="button" data-c>Cancelar</button><button class="go">${orig?'Salvar alterações':'Gravar'}</button></div></form>`);
+ const d=$('#dlg'),f=$('form',d),q=s=>$(s,f),E=new Proxy(f.elements,{get:(o,k)=>typeof k==='string'?o.namedItem(k)??undefined:o[k]}),mostra=(s,v)=>{const e=typeof s==='string'?q(s):s;if(e)e.hidden=!v},cx=id=>E[id]?.closest('label');
+ const valor=()=>cent(E.valor.value),tipo=()=>E.tipo.value,depAtual=()=>E.dep.value||Cad.cat(E.cat.value).dep||'',sit=()=>modo==='simples'||(tipo()==='transferencia'&&modo!=='multi')?'pago':modo==='multi'?'prazo':E.sit.value;
+
+ /* parcelas */
+ const contaParc=()=>{const s=soma(parc,p=>p.valor),x=valor()-s,e=q('[data-spar]');e.textContent=valor()>0?'Soma das parcelas: '+R(s)+(x?'. '+(x>0?'Faltam ':'Passaram ')+R(Math.abs(x))+'.':'. Confere com o valor.'):'Informe o valor para ver as parcelas.';e.classList.toggle('ruim',!!x);mostra('[data-apar]',x&&valor()>0)};
+ const pintaParc=()=>{q('.prs').innerHTML=parc.map((p,i)=>{const g=Fin.pagoP(p);return`<div class="pr"><b>${i+1}</b><input type="date" name="p${i}-venc" aria-label="Vencimento da parcela ${i+1}" value="${esc(p.venc||'')}"><input name="p${i}-valor" inputmode="decimal" autocomplete="off" aria-label="Valor da parcela ${i+1}" value="${p.valor?din(p.valor):''}">${g?`<small>${g>=p.valor?'Quitada':'Já registrado'}: ${R(g)}</small>`:''}</div>`}).join('');contaParc()};
+ const gera=()=>{const n=Math.min(120,Math.max(1,Math.round(nume(E.nParcelas.value))||1));regular=true;parc=valor()>0?Fin.parcelar(valor(),n,dataOk(E.vencimento.value)?E.vencimento.value:venc0,+E.passo.value):[];base=copia(parc);pintaParc()};
+ const mudouValor=()=>{if(modo!=='simples'){if(regular&&modo==='livre')gera();else{parc=ajusta(base,valor(),vResto);pintaParc()}}conflito();contaDiv(true)};
+ q('[data-mpar]').onclick=()=>{const u=parc.at(-1);parc.push({id:novoId(),venc:maisMeses(u?.venc||venc0,+E.passo.value),valor:Math.max(0,valor()-soma(parc,p=>p.valor)),pags:[]});regular=false;base=copia(parc);pintaParc()};
+ q('[data-apar]').onclick=()=>{let x=valor()-soma(parc,p=>p.valor);for(let i=parc.length-1;i>=0&&x;i--){const p=parc[i],g=Fin.pagoP(p);if(x>0&&g&&g>=p.valor)continue;const n=Math.max(g,p.valor+x);x-=n-p.valor;p.valor=n}if(x>0)parc.push({id:novoId(),venc:vResto,valor:x,pags:[]});parc=parc.filter(p=>p.valor>0);regular=false;base=copia(parc);pintaParc()};
+
+ /* mudar o valor de algo já pago: a pessoa escolhe, o pagamento nunca some */
+ const conflito=()=>{const c=q('[data-conf]'),n=valor(),rc=entra(tipo())?'recebimento':'pagamento';
+  if(modo==='multi'){c.innerHTML=n>0&&n<pagoJa?`<p class="nota ruim">Já há ${R(pagoJa)} registrados como ${entra(tipo())?'recebidos':'pagos'}. O valor não pode ficar menor que isso. Se um deles está errado, cancele aqui, abra a ficha e desfaça esse ${rc} primeiro.</p>`:'';return}
+  if(modo!=='simples'||!n||n===g0.valor){c.innerHTML='';escolha='';return}
+  const pode=[!travado&&'corrige',n>g0.valor&&tipo()!=='transferencia'&&'resto'].filter(Boolean);if(!pode.includes(escolha))escolha=pode[0]||'';
+  const op=(k,t)=>pode.includes(k)?`<label><input type="radio" name="escolha" value="${k}" ${escolha===k?'checked':''}><span>${t}</span></label>`:'';
+  c.innerHTML=`<div class="nota"><p><b>Já existe um ${rc} de ${R(g0.valor)} em ${D(g0.data)}.</b> ${pode.length?'O que mudou?':'Ele veio do extrato do banco e não pode ser alterado aqui. O valor não pode ficar diferente dele para menos.'}</p><div class="esc">${op('corrige',`Eu tinha anotado errado: o ${rc} foi de ${R(n)}.`)}${op('resto',`O ${rc} está certo: faltam ${R(n-g0.valor)}, que ficam em aberto.`)}</div>${escolha==='resto'?`<div class="f">${UI.campo({id:'vResto',rot:'Vencimento do que falta',tipo:'data',val:vResto})}</div>`:''}</div>`};
+
+ /* divisão */
+ const valDiv=()=>emPct?(v=>Math.abs(soma(div,r=>r.pct)-100)<1e-6?v:div.map(r=>Math.round(valor()*(r.pct||0)/100)))(reparte(valor(),div.map(r=>r.pct||0))):div.map(r=>r.valor||0);
+ const contaDiv=(so)=>{q('[data-rdiv]').textContent=div.length?'em '+div.length+' partes':'';if(!div.length)return;const v=valDiv(),s=soma(v),x=valor()-s,sp=soma(div,r=>r.pct),e=q('[data-sdiv]');if(!e)return;const ok=emPct?Math.abs(sp-100)<1e-6:!x;
+  e.textContent=(emPct?'Soma: '+N(sp)+'%':'Soma da divisão: '+R(s))+(ok?'. Confere com o valor.':emPct?'. Precisa dar 100%.':'. '+(x>0?'Faltam ':'Passaram ')+R(Math.abs(x))+'.');e.classList.toggle('ruim',!ok);if(emPct)$$('[data-vd]',f).forEach((b,i)=>b.textContent=R(v[i]))};
+ const pintaDiv=()=>{const c=q('[data-divc]');if(!div.length){c.innerHTML='<p class="mut">Use quando o mesmo gasto é de mais de uma safra, máquina, categoria ou departamento. O lançamento continua sendo um só.</p><button type="button" data-d="ini">Começar a divisão</button>';contaDiv();return}
+  c.innerHTML=`<div class="esc lado"><label><input type="radio" name="dm" value="v" ${emPct?'':'checked'}><span>Por valor</span></label><label><input type="radio" name="dm" value="p" ${emPct?'checked':''}><span>Por percentual</span></label></div>`+div.map((r,i)=>{const dp=r.dep||Cad.cat(r.cat||E.cat.value).dep,k=n=>'d'+i+'-'+n;return`<div class="dv"><div class="ln"><b>Parte ${i+1}</b><button type="button" class="lk" data-dt="${i}">Tirar</button></div>${grade([emPct?{id:k('pct'),rot:'Percentual (%)',tipo:'numero',val:r.pct||'',dica:'<span data-vd></span>'}:{id:k('valor'),rot:'Valor (R$)',tipo:'dinheiro',val:r.valor},
+   {id:k('cat'),rot:'Categoria',tipo:'select',ops:[]},{id:k('dep'),rot:'Departamento',tipo:'dep',val:r.dep&&r.dep!==Cad.cat(r.cat||E.cat.value).dep?r.dep:''},{id:k('safra'),rot:'Safra',tipo:'safra',val:r.safra},tem('machines',r.maquina)&&{id:k('maquina'),rot:'Máquina',tipo:'maquina',val:r.maquina},(r.talhao||dp==='lavoura'&&tem('fields'))&&{id:k('talhao'),rot:'Talhão',tipo:'talhao',val:r.talhao},(r.lote||dp==='pecuaria'&&tem('livestock_lots'))&&{id:k('lote'),rot:'Lote de gado',tipo:'lote',val:r.lote}].filter(Boolean))}</div>`}).join('')+'<p class="conta" data-sdiv aria-live="polite"></p><div class="ac"><button type="button" data-d="mais">Mais uma parte</button><button type="button" data-d="igual">Dividir igual</button><button type="button" data-d="resto">Completar a última</button><button type="button" class="lk" data-d="tira">Tirar a divisão</button></div>';
+  div.forEach((r,i)=>{const s=E['d'+i+'-cat'];s.innerHTML=opsCat(r.cat,tipo());s.options[0].textContent='A mesma do lançamento'});contaDiv()};
+ q('[data-divc]').onclick=e=>{const b=e.target.closest('button');if(!b)return;const a=b.dataset.d,n=div.length;if(b.dataset.dt!==undefined)div.splice(+b.dataset.dt,1);
+  else if(a==='ini')div=[{cat:E.cat.value,dep:E.dep.value,...Object.fromEntries(['safra','maquina','talhao','lote'].map(k=>[k,E[k]?.value||'']))},{cat:E.cat.value}];else if(a==='mais')div.push({cat:E.cat.value});else if(a==='tira')div=[];
+  else if(a==='igual'){const v=reparte(emPct?10000:valor(),div.map(()=>1));div.forEach((r,i)=>emPct?r.pct=v[i]/100:r.valor=v[i])}
+  else if(a==='resto'){const u=div[n-1];if(emPct)u.pct=Math.max(0,Math.round((100-soma(div.slice(0,-1),r=>r.pct))*1e4)/1e4);else u.valor=Math.max(0,valor()-soma(div.slice(0,-1),r=>r.valor))}pintaDiv()};
+
+ /* tela conforme o tipo, a categoria e a situação */
+ const resumo=()=>{const v=['safra','talhao','maquina','lote'].map(k=>E[k]?.value&&E[k].selectedOptions[0].textContent).filter(Boolean);q('[data-res]').textContent=v.length?v.join(', ')+(sugerida&&E.safra.value?' (safra sugerida)':''):'safra, máquina, quantidade';q('[data-sug]').textContent=sugerida&&E.safra.value?'Sugestão: é a safra ativa. Troque se for outra.':''};
+ const sugere=()=>{if(!safraMexida){const on=['despesa','receita'].includes(tipo())&&(DB.conf().autoSafra||{})[depAtual()]&&!E.lote?.value,s=on?Cad.safraAtiva()?.id||'':'';E.safra.value=s;sugerida=!!s}resumo()};
+ const tela=()=>{const t=tipo(),tr=t==='transferencia',rc=entra(t),s=sit();q('[data-dica]').textContent=DICA[t]||'';q('[data-pes]').textContent=rc?'De quem veio':'Para quem foi';q('[data-cta]').textContent=tr?'Saiu da conta':rc?'Entrou na conta':'Saiu da conta';q('[data-pdt]').textContent=tr?'Data da transferência':rc?'Recebido em':'Pago em';
+  const l=$$('[data-esc] span',f);l[0].textContent=rc?'Já recebi':'Já paguei';l[1].textContent=rc?'Vou receber depois':'Vou pagar depois';
+  mostra(cx('cat'),!tr);mostra(cx('pessoa'),!tr);mostra(cx('contaDest'),tr);mostra('[data-mais]',!tr);mostra('[data-div]',!tr&&(tipoCat(t)!=='neutro'||div.length));mostra('[data-esc]',!tr&&modo==='livre');mostra('[data-pago]',s==='pago');mostra('[data-prazo]',s==='prazo');mostra('[data-ger]',modo==='livre');
+  mostra('[data-multi]',modo==='multi');q('[data-multi]').textContent='Os '+(rc?'recebimentos':'pagamentos')+' já registrados ficam como estão ('+R(pagoJa)+'). Aqui você muda datas e o que falta.';
+  q('[data-obsp]').textContent=travado?'Este pagamento veio do extrato do banco, por isso conta e data não mudam aqui.':modo==='simples'&&!tr?'Se ainda não foi '+(rc?'recebido':'pago')+', desfaça o registro na ficha do lançamento.':!contas.length?'Nenhuma conta cadastrada ainda. Pode gravar sem conta e cadastrar depois em Bancos e caixa.':'';mostra('[data-obsp]',q('[data-obsp]').textContent);
+  const g=Cad.cat(E.cat.value).grupo,it=E.item;if(it){const on=t==='despesa',n=it.value==='+',i=DB.pega('inventory_items',it.value);mostra(cx('item'),on);mostra(cx('itemNome'),on&&n);if(on&&i?.un){if(![...E.un.options].some(o=>o.value===i.un))E.un.add(new Option(i.un,i.un));E.un.value=i.un}q('[data-est]').textContent=on&&it.value?'Preencha a quantidade acima'+(i?.un?', em '+i.un:'')+'. O gasto continua sendo um só.':GRUPOS_ESTOQUE.includes(g)?'Esta categoria costuma ir para o estoque.':''}sugere()};
+ const trocaCat=v=>{E.cat.innerHTML=opsCat(v,tipo());[...E.cat.options].find(o=>o.value===TRANSF)?.remove()};
+ trocaCat(ini.cat);if(modo==='multi'&&ini.tipo!=='transferencia')[...E.tipo.options].at(-1).disabled=true;if(travado)for(const k of['conta','pagData'])E[k].disabled=true;
+ if(ini.valor&&modo==='livre'&&regular)gera();else pintaParc();pintaDiv();tela();if(ini.obs||ini.qtd||ini.item||(!orig&&['talhao','maquina','lote'].some(k=>ini[k])))q('[data-mais]').open=true;
+ f.addEventListener('input',e=>{const n=e.target.name,m=n.match(/^([pd])(\d+)-(\w+)$/);q('.erro').hidden=true;
+  if(m){const i=+m[2],k=m[3],v=e.target.value;if(m[1]==='p'){parc[i][k]=k==='valor'?cent(v):v;regular=false;base=copia(parc);contaParc()}else{div[i][k]=k==='valor'?cent(v):k==='pct'?nume(v):v;contaDiv()}return}
+  if(n==='valor')mudouValor();else if(n==='vResto')vResto=e.target.value});
+ f.addEventListener('change',e=>{const n=e.target.name,m=n.match(/^d(\d+)-(cat|dep)$/);if(m){pintaDiv();E[n].focus();return}
+  if(n==='tipo'){trocaCat(E.cat.value);for(const r of div)if(r.cat&&Cad.cat(r.cat).tipo!==tipoCat(tipo()))r.cat='';pintaDiv();tela();conflito()}else if(n==='cat'||n==='dep'){tela();if(div.length)pintaDiv()}else if(n==='sit'){tela()}else if(n==='item')tela();
+  else if(n==='data'){if(!pagMexida&&!travado)E.pagData.value=e.target.value}else if(n==='pagData')pagMexida=true;else if(['vencimento','nParcelas','passo'].includes(n))gera();
+  else if(n==='safra'){safraMexida=true;sugerida=false;resumo()}else if(['talhao','maquina','lote'].includes(n))sugere();else if(n==='escolha'){escolha=e.target.value;conflito()}else if(n==='dm'){const v=valDiv(),t=valor();emPct=e.target.value==='p';if(emPct){const p=reparte(10000,v);const ok=t&&soma(v)===t;div.forEach((r,i)=>r.pct=ok?p[i]/100:t?Math.round(v[i]/t*1e4)/100:0)}else div.forEach((r,i)=>r.valor=v[i]);pintaDiv()}});
+
+ /* conferir e gravar */
+ const confere=v=>{const tr=v.tipo==='transferencia',s=sit();if(!(v.valor>0))return['Informe o valor.','valor'];if(!dataOk(v.data))return['Informe a data.','data'];
+  if(tr){if(contas.length<2)return['Para transferir, cadastre as duas contas em Bancos e caixa.','contaDest'];if(modo!=='multi'&&!v.conta)return['Escolha a conta de onde saiu.','conta'];if(!v.contaDest)return['Escolha a conta onde entrou.','contaDest'];if(v.conta===v.contaDest||pags.some(g=>modo==='multi'&&g.conta===v.contaDest))return['A conta de destino precisa ser diferente da conta de origem.','contaDest']}
+  else if(!v.desc&&!v.cat)return['Escreva uma descrição ou escolha a categoria.','desc'];
+  if(s==='pago'){if(!dataOk(v.pagData))return['Informe a data do pagamento.','pagData'];if(v.pagData>hoje()&&v.pagData!==g0?.data)return[tr?'A data da transferência está no futuro.':'A data está no futuro. Se ainda não foi '+(entra(v.tipo)?'recebido':'pago')+', marque para depois.','pagData'];if(modo==='simples'&&v.valor!==g0.valor){if(!escolha)return['O valor não combina com o que veio do extrato do banco ('+R(g0.valor)+').','valor'];if(escolha==='resto'&&!dataOk(vResto))return['Informe o vencimento do que falta.','vResto']}}
+  else{if(v.valor<pagoJa)return['O valor não pode ficar menor que os '+R(pagoJa)+' já registrados.','valor'];const l=parc.filter(p=>p.valor||p.pags?.length);if(!l.length)return['Informe as parcelas.','nParcelas'];for(const[i,p]of parc.entries()){if(p.valor<0)return['O valor da parcela '+(i+1)+' não pode ser negativo.','p'+i+'-valor'];if(p.valor<Fin.pagoP(p))return['A parcela '+(i+1)+' já tem '+R(Fin.pagoP(p))+' registrados e não pode ficar menor.','p'+i+'-valor'];if(p.valor&&!dataOk(p.venc))return['Informe o vencimento da parcela '+(i+1)+'.','p'+i+'-venc']}
+   const sp=soma(l,p=>p.valor);if(sp!==v.valor)return['A soma das parcelas ('+R(sp)+') precisa ser igual ao valor ('+R(v.valor)+').','p'+(parc.length-1)+'-valor']}
+  if(!tr&&div.length&&!q('[data-div]').hidden){const x=valDiv(),k=emPct?'pct':'valor';if(div.length<2)return['A divisão precisa de pelo menos duas partes.',''];if(emPct&&Math.abs(soma(div,r=>r.pct)-100)>=1e-6)return['Os percentuais da divisão somam '+N(soma(div,r=>r.pct))+'%. Precisa dar 100%.','d0-pct'];const z=x.findIndex(n=>n<=0);if(z>=0)return['Informe quanto vai para a parte '+(z+1)+' da divisão.','d'+z+'-'+k];if(soma(x)!==v.valor)return['A soma da divisão ('+R(soma(x))+') precisa ser igual ao valor ('+R(v.valor)+').','d'+(div.length-1)+'-valor']}
+  if(v.qtd<0)return['A quantidade não pode ser negativa.','qtd'];if(v.tipo==='despesa'&&v.item){if(!(v.qtd>0))return['Para dar entrada no estoque, informe a quantidade.','qtd'];if(v.item==='+'&&!v.itemNome)return['Informe o nome do item novo.','itemNome']}return null};
+ const monta=v=>{if(sit()==='prazo')return parc.filter(p=>p.valor||p.pags?.length).map((p,i)=>({...p,n:i+1}));
+  const g={...(g0||{id:novoId(),fit:ini.fit||'',conciliado:!!ini.fit}),data:v.pagData,conta:v.conta,forma:v.forma};if(modo==='simples'&&v.valor!==g0.valor&&escolha==='resto')return[{...p0,n:1,pags:[g]},{id:novoId(),n:2,venc:vResto,valor:v.valor-g0.valor,pags:[]}];
+  const venc=modo==='simples'&&p0.venc&&p0.venc!==ini.data?p0.venc:v.data;return[{...(modo==='simples'?p0:{id:novoId()}),n:1,venc,valor:v.valor,pags:[{...g,valor:v.valor}]}]};
+ const falha=([t,c])=>{const e=q('.erro'),a=c&&E[c];e.textContent=t;e.hidden=false;const dt=a?.closest?.('details');if(dt)dt.open=true;if(a?.focus){a.focus();a.scrollIntoView({block:'center'})}else e.scrollIntoView({block:'center'})};
+ f.onsubmit=async e=>{e.preventDefault();const b=q('.go');if(b.disabled)return;const v=UI.le(f,[...C1,...C2,...C4]),er=confere(v);if(er)return falha(er);b.disabled=true;
+  try{const tr=v.tipo==='transferencia',parcelas=monta(v),t={...base0,...Object.fromEntries(['tipo','valor','data','desc','cat','pessoa','dep','obs','un',...VINC].filter(k=>k in v).map(k=>[k,v[k]])),qtd:v.qtd||'',contaDest:tr?v.contaDest:'',parcelas,forma:sit()==='pago'?v.forma:ini.forma||''};
+   t.rateio=!tr&&div.length&&!q('[data-div]').hidden?valDiv().map((x,i)=>{const{pct,...r}=div[i],cat=r.cat||v.cat;return{safra:'',maquina:'',talhao:'',lote:'',...r,valor:x,cat,dep:r.dep||Cad.cat(cat).dep||t.dep||''}}):undefined;
+   if(tr)Object.assign(t,{cat:TRANSF,dep:'',pessoa:'',desc:v.desc||'Transferência entre contas'},Object.fromEntries(VINC.map(k=>[k,''])));
+   if(orig){const at=Fin.pega(orig.id);if(!at)return falha(['Este lançamento foi apagado enquanto você editava.','']);if(at.atualizadoEm!==orig.atualizadoEm)return falha(['Este lançamento mudou em outro lugar enquanto você editava. Cancele e abra de novo para não perder nada.',''])}
+   else{const x=achaRepetido({...t,fit:ini.fit});if(x){const r=await perguntaRepetido(x);if(r==='pagar'){d.close();Lanc.pagar(x.tx.id,x.p.id);return}if(r==='abrir'){d.close();App.ir('lancamento-'+x.tx.id);return}if(r!=='sim')return}
+    let item='';if(v.tipo==='despesa'&&v.item){item=v.item;if(item==='+'){itemNovo??=await DB.salva('inventory_items',{nome:v.itemNome,cat:v.cat,un:v.un,min:0});if(!itemNovo)return;item=itemNovo.id}}t.item=item}
+   const r=await Fin.lancar(t,orig?{motivo:'Editado no formulário'}:{});if(!r)return;let av=orig?'Alterações salvas.':'Lançamento gravado.',ruim='';
+   if(!orig&&r.item&&!await Est.mover({item:r.item,tipo:'entrada',qtd:r.qtd,data:r.data,custoUn:custoUn(r.valor,r.qtd),tx:r.id}))ruim='O lançamento foi gravado, mas a entrada no estoque não. Registre a entrada em Estoque.';
+   if(orig){const ms=DB.lista('inventory_movements').filter(m=>m.tx===r.id&&m.tipo==='entrada'),m=ms[0];if(ms.length===1&&Math.abs(m.qtd*m.custoUn-orig.valor)<=Math.max(1,m.qtd)&&(r.valor!==orig.valor||r.data!==orig.data||r.qtd!==orig.qtd)){const n=r.qtd>0&&m.qtd===orig.qtd?r.qtd:m.qtd;if(await DB.salva('inventory_movements',{...m,qtd:n,custoUn:custoUn(r.valor,n),data:m.data===orig.data?r.data:m.data},{motivo:'Lançamento editado'}))av='Alterações salvas. A entrada no estoque acompanhou.';else ruim='O lançamento foi salvo, mas a entrada no estoque ligada a ele não mudou.'}}
+   d.close();if(ruim)UI.aviso(ruim,'erro');else UI.aviso(av,'',App.rota.join('-')==='lancamento-'+r.id?undefined:{rot:'Abrir',fn:()=>App.ir('lancamento-'+r.id)});aoSalvar?.(r)
+  }finally{b.disabled=false}};
+ if(!ini.valor&&matchMedia('(min-width:700px)').matches)E.valor.focus();return d};
+
+Object.assign(Lanc,{
+ // prefill: campos do lançamento mais pago:false, vencimento, nParcelas, conta, forma, fit. Se tiver item e quantidade, a entrada no estoque é feita aqui.
+ form(prefill={},op={}){const{id,criadoEm,atualizadoEm,...p}=prefill||{};return abre(p,op)},
+ editar(id,op={}){const t=Fin.pega(id);if(!t){UI.aviso('Este lançamento não existe mais.','erro');return}return abre(t,op,copia(t))},
+ // Cópia para um lançamento novo, com a data de hoje e sem pagamentos, documentos nem estoque do original.
+ duplicar(id){const t=Fin.pega(id);if(!t)return;const{parcelas=[],docs,item,textoOriginal,origem,ligado,descNorm,...p}=copia(t),g=parcelas[0]?.pags?.[0],quit=!Fin.aberto(t)&&parcelas.length<2;
+  return Lanc.form({...p,data:hoje(),conta:g?.conta||'',forma:g?.forma||'',...(quit?{}:{pago:false,nParcelas:parcelas.length||1})})},
+ pagar(txId,parcelaId){const t=Fin.pega(txId);if(!t){UI.aviso('Este lançamento não existe mais.','erro');return}const l=t.parcelas||[],p=l.find(p=>p.id===parcelaId&&Fin.pagoP(p)<p.valor)||(!parcelaId&&l.find(p=>Fin.pagoP(p)<p.valor));
+  const rc=Fin.sinal(t)>0;if(!p){UI.aviso('Não falta nada para '+(rc?'receber':'pagar')+' aqui.');return}
+  const jaPg=Fin.pagoP(p),falta=p.valor-jaPg,contas=DB.lista('accounts').filter(a=>!a.arquivado),docs=DB.lista('documents').filter(x=>!x.arquivado).sort((a,b)=>(b.tx===txId)-(a.tx===txId)||(b.data||'').localeCompare(a.data||''));
+  return UI.form({titulo:rc?'Registrar recebimento':'Registrar pagamento',sub:`${esc(t.desc)}. ${l.length>1?'Parcela '+(l.indexOf(p)+1)+' de '+l.length+'. ':''}${p.venc?'Vence em '+D(p.venc)+'. ':''}Falta${jaPg?'':'m'} ${R(falta)}.`,rotSalvar:'Registrar',
+   campos:[{id:'valor',rot:rc?'Quanto recebeu (R$)':'Quanto pagou (R$)',tipo:'dinheiro',val:falta,obrig:1,dica:'Pode ser só uma parte.'},{id:'data',rot:'Data',tipo:'data',val:hoje(),obrig:1},{id:'conta',rot:rc?'Entrou na conta':'Saiu da conta',tipo:'conta',val:contas.length===1?contas[0].id:''},{id:'forma',rot:'Forma',tipo:'select',ops:lista(FORMAS),vazio:'Não informada'},
+    {id:'juros',rot:'Juros e multa (R$)',tipo:'dinheiro',dica:t.contrato&&Fin.todos().some(x=>x.credito===t.credito&&x.id!==t.id&&x.cat==='administrativo-juros')?'Só multa ou juros de atraso. Os juros do contrato já estão lançados e têm botão próprio.':rc?'Além do valor acima. Vira uma receita separada.':'Além do valor acima. Vira um gasto separado, em Juros.'},...(docs.length?[{id:'doc',rot:'Comprovante',tipo:'select',ops:docs.map(x=>[x.id,x.nome+(x.data?' ('+D(x.data)+')':'')]),vazio:'Sem comprovante'}]:[])],
+   salvar:async(v,f)=>{const erro=(m,c)=>{const e=$('.erro',f);e.textContent=m;e.hidden=false;f.elements[c].focus();return false};if(v.valor<=0||v.valor>falta)return erro('O valor precisa ficar entre R$ 0,01 e '+R(falta)+', que é o que falta. O que passar disso anote em juros e multa.','valor');if(!dataOk(v.data)||v.data>hoje())return erro('A data não pode ser no futuro.','data');if(v.juros<0)return erro('Juros não podem ser negativos.','juros');
+    const r=await Fin.pagar(txId,p.id,{valor:v.valor,data:v.data,conta:v.conta,forma:v.forma,doc:v.doc||''});if(!r)return false;
+    let ok=true;if(v.juros>0)ok=await Fin.lancar({tipo:rc?'receita':'despesa',valor:v.juros,data:v.data,desc:(rc?'Juros recebidos de ':'Juros de ')+t.desc,cat:rc?'receita-outras-receitas':'administrativo-juros',conta:v.conta,forma:v.forma,ligado:t.id});
+    const x=v.doc&&DB.pega('documents',v.doc);if(x&&!x.tx)await DB.salva('documents',{...x,tx:txId});
+    if(!ok)UI.aviso((rc?'Recebimento':'Pagamento')+' registrado, mas os juros não foram salvos. Lance os juros à parte.','erro');else UI.aviso((rc?'Recebimento':'Pagamento')+' registrado.'+(v.valor<falta?' Ainda faltam '+R(falta-v.valor)+'.':''))}})}
+});
+}
